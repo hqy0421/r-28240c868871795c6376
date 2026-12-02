@@ -34,7 +34,7 @@ async function readBody(req: IncomingMessage) {
   return body as Record<string, unknown>;
 }
 
-const commands = new Set(["/api/import", "/api/select", "/api/review", "/api/resolve", "/api/issue"]);
+const commands = new Set(["/api/import", "/api/select", "/api/review", "/api/resolve", "/api/issue", "/api/batch"]);
 
 export function createApp(file: string) {
   const store = new Store(file, seed);
@@ -53,10 +53,12 @@ export function createApp(file: string) {
 
         const state = store.snapshot();
         if (pathname === "/api/workspace") {
-          const { catalog, active, generation } = state;
+          const { catalog, active, generation, conflicts } = state;
           return json(res, 200, {
             catalog: catalog.map(({ sheet, edition, title, discipline }) => ({ sheet, edition, title, discipline })),
-            active, generation, packages: manifest(state.packages)
+            active, generation, packages: manifest(state.packages),
+            conflicts: conflicts.map(({ serial, batch, target, decision, note, against }) =>
+              ({ serial, batch, target, decision, note, against }))
           });
         }
         if (pathname === "/api/preview") return json(res, 200, prepare(state, state.generation));
@@ -82,7 +84,8 @@ export function createApp(file: string) {
         }
       } else if (req.method === "POST" && commands.has(pathname)) {
         const body = await readBody(req);
-        return json(res, 200, store.apply(pathname.slice(5) as Command, body));
+        const command = pathname.slice(5) as Command;
+        return json(res, 200, command === "batch" ? store.apply("batch", body) : store.apply(command, body));
       }
       return json(res, 404, { error: "Unknown workbench route" });
     } catch (error) {

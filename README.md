@@ -25,3 +25,21 @@ Open http://127.0.0.1:4177/ after starting the application. The server listens o
 **Load vector edition** imports one JSON object in the shape of each member of `fixtures/north-hall.json` → `drawings`. Control points give local and site coordinates in site plotting units. The baseline accepts convex vector outlines with finite coordinates, named layers and positive-scale similarity registration. Reference addresses carry sheet, edition and component. An existing sheet/edition cannot be overwritten. Import creates a catalog entry. **Use for release** selects it for the candidate.
 
 Layer order and component order determine the top hit. Only positive-area intersections of occupancy outlines across different disciplines count as clashes. Contact along an edge is allowed. Approval inheritance uses a one-to-one overlap with the preceding edition and matching site fingerprints, occupancy and reference addresses. A locally recorded conclusion takes precedence. Release follows exact active references and blocks cycles, missing or inactive references, unresolved clashes and components without acceptance. The workspace generation prevents an old preview or review write from silently replacing newer state.
+
+## Offline batch upload
+
+A reviewer can collect conclusions while disconnected and return them later as one JSON batch through **Upload offline batch** or `POST /api/batch`:
+
+```json
+{
+  "batchId": "reviewer-li-017",
+  "items": [
+    {
+      "target": { "sheet": "A101", "edition": "r2", "component": "core" },
+      "fingerprint": "…", "decision": "accepted", "note": "West half checked offline"
+    }
+  ]
+}
+```
+
+Each item is checked on arrival and the response reports one row per item. A valid opinion is entered against the exact component edition and fingerprint it addresses, whether or not that edition is currently selected for release; a same-named component on a revised edition never receives an old opinion, and a fingerprint mismatch rejects the item. An opinion whose target already carries a conclusion — typically recorded while the reviewer was offline — is held on the offline conflict check list instead of entering the ledger, and can be reconciled by recording a fresh conclusion. Uploading the same `batchId` again, including a retry after a dropped connection, restores the stored result and enters nothing twice; reusing the ID for different conclusions is refused.

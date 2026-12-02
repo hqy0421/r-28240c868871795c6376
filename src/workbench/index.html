@@ -35,6 +35,7 @@
       <div class="toolbar">
         <label>Visible component <select id="visible-component"><option value="">Choose a component</option></select></label>
         <label>Load vector edition <input id="import-file" type="file" accept=".json,application/json"></label>
+        <label>Upload offline batch <input id="batch-file" type="file" accept=".json,application/json"></label>
       </div>
       <section aria-labelledby="review-heading" class="panel detail">
         <h2 id="review-heading">Component review</h2>
@@ -53,6 +54,8 @@
         <ul id="blockers"></ul>
         <h3>Clashes</h3>
         <div id="clashes"></div>
+        <h3>Offline conflict check</h3>
+        <ul id="conflicts"></ul>
         <button id="issue" type="button">Issue review package</button>
       </section>
       <section aria-labelledby="release-heading" class="panel">

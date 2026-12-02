@@ -47,6 +47,7 @@ function updateButtons() {
   const active = displayed && workspace?.active[current.sheet] === current.edition;
   el("reload").disabled = busy;
   el("import-file").disabled = busy || !workspace;
+  el("batch-file").disabled = busy || !workspace;
   el("activate").disabled = busy || !displayed || active;
   el("save-review").disabled = busy || !active || !selected;
   el("issue").disabled = busy || !candidate?.canIssue;
@@ -221,6 +222,18 @@ function renderCandidate() {
   updateButtons();
 }
 
+function renderConflicts() {
+  const list = el("conflicts");
+  list.replaceChildren(...(workspace?.conflicts ?? []).map(entry => {
+    const item = node("li",
+      `${address(entry.target)} · ${entry.decision} · batch ${entry.batch} · held against conclusion #${entry.against}`);
+    const detail = node("small", entry.note);
+    detail.className = "muted";
+    item.append(document.createElement("br"), detail);
+    return item;
+  }));
+}
+
 function renderArchive() {
   el("archive").replaceChildren(...workspace.packages.map(record => {
     const item = node("li", record.sheets.join(" · "));
@@ -262,6 +275,7 @@ async function refresh() {
   if (sheets.has(sheet)) el("sheet").value = sheet;
   renderEditions(edition);
   renderCandidate();
+  renderConflicts();
   renderArchive();
   await loadDrawing(part, token);
 }
@@ -322,6 +336,28 @@ el("import-file").addEventListener("change", async event => {
     report(error);
   } finally {
     el("import-file").value = "";
+  }
+});
+el("batch-file").addEventListener("change", async event => {
+  const [file] = event.target.files;
+  if (!file) return;
+  try {
+    if (file.size > 2 * 1024 * 1024) throw new Error("Plan payload exceeds 2 MiB");
+    const batch = JSON.parse(await file.text());
+    if (busy || !workspace) return;
+    busy = true;
+    updateButtons();
+    const result = await request("/api/batch", batch);
+    await refresh();
+    const tally = status => result.results.filter(item => item.status === status).length;
+    say(`Batch ${result.batch}: ${tally("recorded")} recorded, ${tally("conflict")} to conflict check, ` +
+      `${tally("rejected")} rejected${result.replayed ? " (already processed)" : ""}.`);
+  } catch (error) {
+    report(error);
+  } finally {
+    busy = false;
+    el("batch-file").value = "";
+    updateButtons();
   }
 });
 updateButtons();

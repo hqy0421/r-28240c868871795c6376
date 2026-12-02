@@ -1,16 +1,46 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-import { address, compile, drawing, id, resolve, target } from "../drawings/catalog.ts";
+import { address, compile, digest, drawing, id, key, resolve, target } from "../drawings/catalog.ts";
 import type { EditionInput, Target } from "../drawings/catalog.ts";
 import { activeDrawings, clashes } from "../review/assessment.ts";
 import type { ReviewState } from "../review/assessment.ts";
 import { issue } from "../release/package.ts";
 import type { IssuedPackage } from "../release/package.ts";
 
+export interface Conflict {
+  serial: number;
+  batch: string;
+  target: Target;
+  fingerprint: string;
+  decision: "accepted" | "revise";
+  note: string;
+  against: number;
+}
+export interface BatchItemResult {
+  index: number;
+  target?: string;
+  status: "recorded" | "conflict" | "rejected";
+  serial?: number;
+  against?: number;
+  reason?: string;
+}
+export interface BatchResult {
+  batch: string;
+  generation: number;
+  results: BatchItemResult[];
+  replayed?: boolean;
+}
+export interface BatchRecord {
+  id: string;
+  digest: string;
+  result: Omit<BatchResult, "replayed">;
+}
 export interface Workspace extends ReviewState {
   generation: number;
   packages: IssuedPackage[];
+  conflicts: Conflict[];
+  batches: Record<string, BatchRecord>;
 }
 export interface Seed {
   drawings: EditionInput[];
@@ -38,7 +68,10 @@ function seedWorkspace(seed: Seed): Workspace {
       note: "Approved in the opening coordination round."
     };
   });
-  const workspace = { catalog, active: seed.active, reviews, resolutions: [], packages: [], generation: reviews.length };
+  const workspace = {
+    catalog, active: seed.active, reviews, resolutions: [], packages: [], conflicts: [], batches: {},
+    generation: reviews.length
+  };
   activeDrawings(workspace);
   return workspace;
 }
@@ -52,13 +85,24 @@ function readWorkspace(file: string): Workspace | undefined {
 }
 
 type Body = Record<string, unknown>;
-export type Command = "import" | "select" | "review" | "resolve" | "issue";
+export type Command = "import" | "select" | "review" | "resolve" | "issue" | "batch";
 
 function note(value: unknown): string {
   if (typeof value !== "string" || !value.trim() || value.length > 1000) {
     throw new Error("Provide a review note up to 1000 characters");
   }
   return value.trim();
+}
+
+function conclusion(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Conclusion must be an object");
+  const input = raw as Record<string, unknown>;
+  const ref = target(input.target);
+  if (typeof input.fingerprint !== "string" || !/^[a-f\d]{64}$/.test(input.fingerprint)) {
+    throw new Error("Geometry fingerprint required");
+  }
+  if (input.decision !== "accepted" && input.decision !== "revise") throw new Error("Invalid review decision");
+  return { target: ref, fingerprint: input.fingerprint, decision: input.decision, note: note(input.note) };
 }
 
 export class Store {
@@ -68,6 +112,8 @@ export class Store {
   constructor(file: string, seed: Seed) {
     this.file = file;
     this.state = readWorkspace(file) ?? seedWorkspace(seed);
+    this.state.conflicts ??= [];
+    this.state.batches ??= {};
   }
 
   snapshot(): Workspace { return structuredClone(this.state); }
@@ -84,7 +130,10 @@ export class Store {
     this.state = next;
   }
 
+  apply(command: "batch", body: Body): BatchResult;
+  apply(command: Exclude<Command, "batch">, body: Body): { generation: number; issued: string | undefined };
   apply(command: Command, body: Body) {
+    if (command === "batch") return this.applyBatch(body);
     if (body.generation !== this.state.generation) throw new StaleGeneration();
     const state = this.snapshot();
     const serial = state.generation + 1;
@@ -130,5 +179,57 @@ export class Store {
     state.generation = serial;
     this.save(state);
     return { generation: serial, issued: issued?.id };
+  }
+
+  // An offline batch is uploaded after the fact, so it is not tied to the
+  // current generation: each conclusion is checked against the catalog as it
+  // stands, and the batch ID makes the upload safe to retry.
+  private applyBatch(body: Body): BatchResult {
+    const batchId = id(body.batchId);
+    const content = digest(body.items ?? null);
+    const existing = this.state.batches[batchId];
+    if (existing) {
+      if (existing.digest !== content) throw new Error("Batch ID was already used for different conclusions");
+      return { ...structuredClone(existing.result), replayed: true };
+    }
+    if (!Array.isArray(body.items) || body.items.length === 0) {
+      throw new Error("Batch carries a non-empty items list");
+    }
+
+    const state = this.snapshot();
+    const results: BatchItemResult[] = [];
+    let serial = state.generation;
+    body.items.forEach((raw, index) => {
+      let item: ReturnType<typeof conclusion>;
+      try {
+        item = conclusion(raw);
+      } catch (error) {
+        results.push({ index, status: "rejected", reason: error instanceof Error ? error.message : "Invalid conclusion" });
+        return;
+      }
+      const at = key(item.target);
+      const found = resolve(state.catalog, item.target);
+      if (!found) {
+        results.push({ index, target: at, status: "rejected", reason: "Unknown component edition" });
+        return;
+      }
+      if (found.part.fingerprint !== item.fingerprint) {
+        results.push({ index, target: at, status: "rejected", reason: "Fingerprint does not match the addressed component" });
+        return;
+      }
+      const prior = state.reviews.findLast(review => key(review.target) === at);
+      if (prior) {
+        state.conflicts.push({ serial: ++serial, batch: batchId, ...item, against: prior.serial });
+        results.push({ index, target: at, status: "conflict", serial, against: prior.serial });
+        return;
+      }
+      state.reviews.push({ serial: ++serial, ...item });
+      results.push({ index, target: at, status: "recorded", serial });
+    });
+    state.generation = serial;
+    const result = { batch: batchId, generation: serial, results };
+    state.batches[batchId] = { id: batchId, digest: content, result: structuredClone(result) };
+    this.save(state);
+    return result;
   }
 }
